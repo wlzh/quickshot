@@ -57,10 +57,10 @@ async function evaluate(expression) {
 	return result.result.value;
 }
 
-async function mouse(type, x, y, pressed = false) {
+async function mouse(type, x, y, pressed = false, clickCount = 1) {
 	await send("Input.dispatchMouseEvent", {
 		type, x, y, button: type === "mouseMoved" ? "none" : "left",
-		buttons: pressed ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1,
+		buttons: pressed ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : clickCount,
 	});
 	await delay(40);
 }
@@ -149,6 +149,38 @@ try {
 
 	// Exercise normal redaction and a simulated encoder failure on a fixed, non-sensitive image.
 	const regionFixture = `${base}/test-fixtures/region-selector.html?windowType=screenshot-region&lang=en&noStyledCopy=1`;
+	const checkBakedPixels = async () => {
+		const pixels = await evaluate(`(async () => {
+			const read = async (url, width, height) => {
+				const image = new Image();
+				image.src = url;
+				await image.decode();
+				const canvas = document.createElement('canvas');
+				canvas.width = width;
+				canvas.height = height;
+				const context = canvas.getContext('2d');
+				context.drawImage(image, 0, 0, width, height);
+				return context;
+			};
+			const original = await read('/test-fixtures/sample-ui.svg', innerWidth, innerHeight);
+			const baked = await read(document.querySelector('[data-fixture-export]').href, 500, 300);
+			const diff = (x, y) => {
+				const before = original.getImageData(x + 150, y + 150, 40, 30).data;
+				const after = baked.getImageData(x, y, 40, 30).data;
+				let changed = 0;
+				let nonOpaque = 0;
+				for (let i = 0; i < after.length; i += 4) {
+					if (before[i] !== after[i] || before[i+1] !== after[i+1] || before[i+2] !== after[i+2]) changed++;
+					if (after[i+3] !== 255) nonOpaque++;
+				}
+				return { changed, nonOpaque };
+			};
+			return { inside: diff(180, 100), outside: diff(20, 20) };
+		})()`);
+		assert.ok(pixels.inside.changed > 0, "redaction changes underlying PNG pixels");
+		assert.equal(pixels.inside.nonOpaque, 0, "redaction is opaque in the exported PNG");
+		assert.equal(pixels.outside.changed, 0, "pixels outside the mark are unchanged");
+	};
 	const selectAndRedact = async (url) => {
 		await send("Page.navigate", { url });
 		await until(() => evaluate(`location.href === ${JSON.stringify(url)} && window.__quickshotRegionFixture?.readySessionId === 1`), "fresh capture");
@@ -175,6 +207,15 @@ try {
 	await until(() => evaluate("document.documentElement.dataset.lastAction === 'copy'"), "redacted copy");
 	assert.equal(await evaluate("document.documentElement.dataset.lastBaked"), "true");
 	assert.equal(await evaluate("document.documentElement.dataset.croppedWidth"), "500");
+	await checkBakedPixels();
+
+	await selectAndRedact(`${regionFixture}&scroll=available&test=save`);
+	await key("s");
+	await until(() => evaluate("document.body.textContent.includes('Clear the selection marks')"), "scroll annotation guard");
+	assert.deepEqual(await evaluate("window.__quickshotRegionFixture.actions"), [], "annotated selection did not start scrolling capture");
+	await evaluate(`document.querySelector('[data-quickshot-overlay-toolbar] button[aria-label="Quick Save"]').click()`);
+	await until(() => evaluate("document.documentElement.dataset.lastAction === 'save'"), "redacted quick save");
+	await checkBakedPixels();
 
 	await selectAndRedact(`${regionFixture}&stitchCapture=1`);
 	await key("Enter");
@@ -183,6 +224,22 @@ try {
 	assert.equal(await evaluate("document.documentElement.dataset.croppedWidth"), "500");
 	assert.equal(await evaluate("document.documentElement.dataset.lastAnnotationCount"), "0");
 	console.log("PASS overlay: marked exports, selection preserved on encoding failure, marked stitch handoff");
+
+	for (const staged of [false, true]) {
+		const url = `${regionFixture}&doubleClickCopy=1${staged ? "&detectedWindowClickCopy=1" : ""}`;
+		await send("Page.navigate", { url });
+		await until(() => evaluate(`location.href === ${JSON.stringify(url)} && window.__quickshotRegionFixture?.readySessionId === 1`), "window fixture");
+		await mouse("mouseMoved", 500, 390);
+		await mouse("mousePressed", 500, 390, true);
+		await mouse("mouseReleased", 500, 390);
+		assert.deepEqual(await evaluate("window.__quickshotRegionFixture.actions"), [], "first click did not copy");
+		await mouse("mousePressed", 500, 390, true, 2);
+		await mouse("mouseReleased", 500, 390, false, 2);
+		await until(() => evaluate("document.documentElement.dataset.lastAction === 'copy'"), "double-click detected window");
+		assert.equal(await evaluate("document.documentElement.dataset.lastWindowId"), "101");
+		assert.deepEqual(await evaluate("window.__quickshotRegionFixture.actions"), ["copy"]);
+	}
+	console.log("PASS overlay: detected-window double-click in both staging configurations");
 
 	await send("Page.navigate", { url: `${base}/test-fixtures/screenshot-preview.html?windowType=screenshot-preview&sessionId=1&persist=1&lang=en` });
 	await until(() => evaluate("window.__quickshotPreviewFixture?.readySessionId === 1"), "editor ready");
@@ -217,6 +274,28 @@ try {
 	assert.equal(await evaluate("Boolean(document.querySelector('textarea'))"), false, "old text draft is discarded");
 	assert.deepEqual(await evaluate("[localStorage.getItem('quickshot.tool.v1'), localStorage.getItem('quickshot.overlay-tool.v1')].map(JSON.parse)"), ["counter", "redact"], "active tools no longer write preferences");
 	console.log("PASS editor: stored/warm tool reset, text draft cleanup; legacy keys ignored and untouched");
+
+	const files = await send("DOM.querySelector", {
+		nodeId: (await send("DOM.getDocument")).root.nodeId,
+		selector: 'input[type="file"][multiple]',
+	});
+	await send("DOM.setFileInputFiles", {
+		nodeId: files.nodeId,
+		files: [path.resolve("test-fixtures/terminal.png"), path.resolve("public/wallpapers/thumbnails/wallpaper3.jpg")],
+	});
+	await until(() => evaluate("document.querySelectorAll('button[aria-label^=Remove]').length === 3"), "three stitch pieces after two-file import");
+	await evaluate("document.querySelector('button[aria-label^=Remove]').click()");
+	await until(() => evaluate("document.querySelectorAll('button[aria-label^=Remove]').length === 2"), "remove one imported stitch piece");
+	console.log("PASS editor: multiple real files in one selection and single-piece removal");
+
+	for (const [label, counter] of [["Copy", "copied"], ["Open editor", "finished"]]) {
+		const url = `${base}/test-fixtures/scroll-capture.html?windowType=scroll-capture&status=full&lang=en&exit=${counter}`;
+		await send("Page.navigate", { url });
+		await until(() => evaluate(`location.href === ${JSON.stringify(url)} && Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`), label);
+		await evaluate(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
+		assert.deepEqual(await evaluate("[window.__quickshotScrollFixture.copied, window.__quickshotScrollFixture.finished]"), counter === "copied" ? [1, 0] : [0, 1]);
+	}
+	console.log("PASS scroll panel: separate copy and editor IPC routes");
 } finally {
 	socket?.close();
 	for (const request of pending.values()) clearTimeout(request.timer);

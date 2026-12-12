@@ -86,16 +86,18 @@ describe("settings file round trip", () => {
 		try {
 			await writeFile(
 				path.join(directory, "settings.json"),
-				JSON.stringify({ macCaptureMode: "system", futureToggle: true, newerFeature: { deep: 1 } }),
+				JSON.stringify({ macCaptureMode: "system", saveDirectory: "relative-path", futureToggle: true, newerFeature: { deep: 1 } }),
 			);
 			const settings = await readAppSettings(directory);
 			expect(settings.macCaptureMode).toBe("system");
+			expect(settings.saveDirectory).toBeNull();
 			expect((settings as Record<string, unknown>).futureToggle).toBe(true);
 			await writeAppSettings(directory, settings);
 			const written = JSON.parse(await readFile(path.join(directory, "settings.json"), "utf8"));
 			expect(written.futureToggle).toBe(true);
 			expect(written.newerFeature).toEqual({ deep: 1 });
 			expect(written.macCaptureMode).toBe("system");
+			expect(written.saveDirectory).toBeNull();
 		} finally {
 			await rm(directory, { recursive: true, force: true });
 		}

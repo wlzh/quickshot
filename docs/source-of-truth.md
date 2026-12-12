@@ -2,7 +2,7 @@
 
 ## 开发入口
 
-- 仓库：`/Users/lank/code/quickshot`
+- 仓库：当前检出的 QuickShot Git 工作目录（`git rev-parse --show-toplevel`）
 - 日常开发分支：`main`
 - 实现：Electron + React + TypeScript
 - 主进程、系统截图和 IPC：`electron/`
@@ -24,7 +24,7 @@
 
 这是先前为恢复录屏授权而保留的 Electron 包。本次保留了工作区内后续的 Electron 功能与修复，包括文字提取、悬浮置顶、截图稳定性、可调背景边距、预览与导出一致性和高清渲染等更新。
 
-当前源码含有已安装包之后的更新，不能将其称为该包的逐字节可重建快照。安装包不包含源码映射，单凭包内容无法证明每个源码文件对应哪个历史版本。本次没有从压缩后的程序反推源码，也没有丢弃后续更新。
+以上仅为历史记录。当前源码版本以 `package.json` 为准；实际安装版本应读取 `/Applications/QuickShot.app/Contents/Info.plist`，并核对 `release/last-local-install.json`、运行进程路径和包哈希。源码与安装包独立，安装包不包含源码映射，单凭包内容无法证明其源码血统。本次没有从压缩后的程序反推源码，也没有丢弃后续更新。
 
 整理源码、切换分支和运行验证不会发布这些更新。正式替换应用前必须完成 [本机更新流程](local-macos-release.md) 的签名身份检查及实际截图验证；不重新命名应用，不重置 TCC，不绕过签名检查。
 
